@@ -1,3 +1,13 @@
+// 원데이 예약의 추가/수정/삭제가 있을 때만 DB 트리거의 매출 결과를 다시 읽는다.
+export function bookingChangesAffectSales(prev, next) {
+  const prevMap = new Map(prev.map(b => [b.id, b]));
+  const nextMap = new Map(next.map(b => [b.id, b]));
+  return next.some(b => {
+    const old = prevMap.get(b.id);
+    return (b.onedaySource || old?.onedaySource) && JSON.stringify(old) !== JSON.stringify(b);
+  }) || prev.some(b => b.onedaySource && !nextMap.has(b.id));
+}
+
 // React updater 밖에서 저장한다. updater 재실행으로 INSERT가 중복되지 않게 한다.
 // 각 작업의 실패를 따로 처리해 부분 성공과 Realtime 수신을 보존한다.
 export async function saveBookingChanges(prev, next, { insert, upsert, remove, update, onError }) {

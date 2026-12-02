@@ -1,9 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { saveBookingChanges } from "./bookingSave.js";
+import { saveBookingChanges, bookingChangesAffectSales } from "./bookingSave.js";
 import { _supabase, dbInsertBooking, dbUpsertBooking, dbDeleteBooking } from "./db.js";
 
 const pending = { id: -1, memberId: 23, date: "2026-09-23", timeSlot: "lunch", status: "reserved", renewalPending: true };
+test('원데이 이력이 있어도 일반 회원 예약 변경은 매출을 다시 읽지 않음', () => {
+  const oneday = {id: 1, onedaySource: 'external', status: 'reserved'};
+  const member = {...pending, id: 2};
+  assert.equal(bookingChangesAffectSales([oneday, member], [oneday, {...member, status:'attended'}]), false);
+  assert.equal(bookingChangesAffectSales([oneday], [oneday, member]), false);
+  assert.equal(bookingChangesAffectSales([oneday, member], [oneday]), false);
+});
+test('원데이 추가·수정·삭제·분류 변경은 매출을 다시 읽음', () => {
+  const oneday = {id: 1, onedaySource: 'external', status: 'reserved'};
+  assert.equal(bookingChangesAffectSales([], [oneday]), true);
+  assert.equal(bookingChangesAffectSales([oneday], [{...oneday,status:'attended'}]), true);
+  assert.equal(bookingChangesAffectSales([oneday], []), true);
+  assert.equal(bookingChangesAffectSales([oneday], [{...oneday,onedaySource:null}]), true);
+});
 function harness(next, overrides = {}) {
   let state = next;
   const errors = [];

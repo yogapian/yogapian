@@ -5,15 +5,15 @@ import { ClosuresContext } from "./context.js";
 import { isPushSupported, subscribePush } from "./pushUtils.js";
 import {
   _supabase,
-  dbLoadAll,
+  dbLoadAll, dbLoadBookings,
   dbUpsertMember, dbUpsertBooking, dbUpsertNotice, dbUpsertSpecial, dbUpsertClosure,
   dbDeleteMember, dbDeleteBooking, dbDeleteNotice, dbDeleteSpecial, dbDeleteClosure,
-  dbUpsertSale, dbDeleteSale, dbLoadSales, fromSnakeSale,
+  dbUpsertSale, dbDeleteSale, dbLoadSales,
   saveAutoLogin, loadAutoLogin, saveScheduleTemplate,
-  fromSnakeNotice, fromSnakeBooking, fromSnakeMember, dbSavePushSubscription,
+  fromSnakeBooking, dbSavePushSubscription,
   dbInsertNotifLog, dbCountNotifLogSince, dbInsertBooking,
 } from "./db.js";
-import { saveBookingChanges } from "./bookingSave.js";
+import { saveBookingChanges, bookingChangesAffectSales } from "./bookingSave.js";
 import MemberLoginPage from "./components/MemberLoginPage.jsx";
 import AdminLoginPage from "./components/AdminLoginPage.jsx";
 import MemberView from "./components/MemberView.jsx";
@@ -65,6 +65,8 @@ export default function App(){
   const adminNotifChRef = useRef(null); // 관리자 알림 브로드캐스트 채널 (앱 전체 단일 인스턴스)
   const screenRef = useRef("memberLogin"); // 현재 screen — 브로드캐스트 수신 시 admin 여부 판별용
   const handleRefreshRef = useRef(null); // 브로드캐스트 수신 시 관리자 자동 새로고침용
+  const refreshIncludesFullRef = useRef(false);
+  const refreshInFlightRef = useRef(null); // 수동/자동 갱신이 겹치면 진행 중인 조회를 공유
   const savingRef = useRef(false); // DB 저장 진행 중 여부 — refresh 시 덮어쓰기 방지용
 
   // 관리자 알림 미읽음 카운트 — DB notif_log 기준으로 SET 방식 관리 (더블카운트 방지)
@@ -99,8 +101,8 @@ export default function App(){
           prevBookingStatusRef.current = Object.fromEntries(processed.map(b=>[b.id, b.status]));
         }
         if(all.notices.length)          setNoticesState(all.notices);
-        if(all.specialSchedules.length) setSpecialSchedulesState(all.specialSchedules);
-        if(all.closures.length)         setClosuresState(all.closures);
+        if(all.specialSchedules?.length) setSpecialSchedulesState(all.specialSchedules);
+        if(all.closures?.length)         setClosuresState(all.closures);
         if(all.scheduleTemplate && Object.keys(all.scheduleTemplate).length) setScheduleTemplateState(all.scheduleTemplate);
         if(all.sales) setSalesState(all.sales);
         setOnedayReady(all.onedayReady);
@@ -132,7 +134,7 @@ export default function App(){
     return()=>{ alive=false; clearTimeout(loadingTimer); };
   }, []);
 
-  // 예약·취소 Realtime 및 기존 30초 갱신은 유지한다. 이 요청은 0행 상태 조회뿐이다.
+  // 예약·취소 Realtime과 별개인 연결 점검. 이 요청은 0행 상태 조회뿐이다.
   useEffect(()=>{
     if(import.meta.env.DEV) return; // Vite 개발 서버에는 Vercel API 경로가 없다.
     let disposed=false, timer, controller;
@@ -206,7 +208,7 @@ export default function App(){
   // ── 관리자 알림 브로드캐스트 채널 — 앱 전체에서 단일 인스턴스 유지 ─────────
   // 크로스 디바이스(회원 폰 → 관리자 PC) 전용 수신
   // 같은 탭 시나리오는 onBookingNotif에서 직접 state 업데이트로 처리
-  // 모바일 백그라운드 복귀 시 채널 재연결 + 즉시 폴링으로 누락 알림 보완
+  // 모바일 백그라운드 복귀 시 채널 재연결; 누락 데이터는 수동 새로고침으로 조회
   useEffect(() => {
     function buildBroadcastChannel() {
       const ch = _supabase.channel("yogapian-admin-notif")
@@ -231,7 +233,11 @@ export default function App(){
           setAdminNotifUnread(prev => prev + 1);
           // 다른 기기에서 예약/취소 시 관리자 화면 자동 새로고침
           // 2초 딜레이: 발신 기기의 DB 쓰기가 완료된 후 count 조회 (즉시 호출 시 0 반환으로 뱃지 사라짐 버그)
-          setTimeout(() => { handleRefreshRef.current?.().catch(()=>{}); }, 2000);
+          setTimeout(() => {
+            if(screenRef.current === 'admin' && document.visibilityState === 'visible') {
+              handleRefreshRef.current?.({background:true}).catch(()=>{});
+            }
+          }, 2000);
         })
         .subscribe();
       adminNotifChRef.current = ch;
@@ -241,7 +247,7 @@ export default function App(){
     let ch = buildBroadcastChannel();
 
     // 모바일에서 백그라운드 → 포그라운드 복귀 시 WebSocket 재연결만 수행
-    // handleRefresh는 10초 폴링이 처리 — visibilitychange에서 즉시 호출 시 저장 중 state 덮어쓰는 버그 발생
+    // 복귀 시 별도 전체 조회를 추가하지 않는다. 필요한 경우 수동 새로고침한다.
     function onVisibilityChange() {
       if (document.visibilityState !== "visible") return;
       if (adminNotifChRef.current) _supabase.removeChannel(adminNotifChRef.current);
@@ -314,7 +320,8 @@ export default function App(){
           setBookingSaveError(`예약 변경 저장 실패: ${error.message || "인터넷 연결과 예약 내역을 확인해주세요."}`);
         },
       });
-      if (next.some(b=>b.onedaySource) || prev.some(b=>b.onedaySource)) {
+      // 원데이 이력이 존재한다는 이유만으로 일반 회원 예약 때마다 매출을 읽지 않는다.
+      if (bookingChangesAffectSales(prev, next)) {
         try { setSalesState(await dbLoadSales()); }
         catch(error) { console.error(error); setBookingSaveError('출석은 저장됐지만 매출을 새로 불러오지 못했습니다. 새로고침해주세요.'); }
       }
@@ -408,7 +415,7 @@ export default function App(){
     }
   }, [screen]); // eslint-disable-line
 
-  // 관리자 화면 실시간 동기화 — 예약/회원 변경 즉시 반영
+  // 관리자 화면 실시간 동기화 — 회원 예약·취소·출석만 즉시 반영
   useEffect(() => {
     if(screen !== "admin") return;
 
@@ -423,38 +430,10 @@ export default function App(){
           setBookingsState(prev => prev.filter(b=>b.id!==payload.old.id));
         }
       })
-      .on("postgres_changes", {event:"*", schema:"public", table:"sales"}, payload => {
-        setSalesState(prev => payload.eventType === 'DELETE' ? prev.filter(s=>s.id!==payload.old.id)
-          : [...prev.filter(s=>s.id!==payload.new.id),fromSnakeSale(payload.new)]);
-      })
-      .on("postgres_changes", {event:"*", schema:"public", table:"members"}, payload => {
-        if(payload.eventType === "INSERT"){
-          setMembersState(prev => prev.some(m=>m.id===payload.new.id) ? prev : [...prev, fromSnakeMember(payload.new)]);
-        } else if(payload.eventType === "UPDATE"){
-          setMembersState(prev => prev.map(m=>m.id===payload.new.id ? fromSnakeMember(payload.new) : m));
-        } else if(payload.eventType === "DELETE"){
-          setMembersState(prev => prev.filter(m=>m.id!==payload.old.id));
-        }
-      })
       .subscribe();
 
     return () => _supabase.removeChannel(ch);
   }, [screen]); // eslint-disable-line
-
-  // 회원 화면에서 실시간 공지 수신 — 관리자가 공지 발송 즉시 팝업 표시
-  useEffect(() => {
-    if(screen !== "memberView" || !loggedMember) return;
-    const channel = _supabase.channel("member-notices-" + loggedMember.id)
-      .on("postgres_changes", {event:"INSERT", schema:"public", table:"notices"},
-        payload => {
-          const n = fromSnakeNotice(payload.new);
-          if(n.targetMemberId === loggedMember.id) {
-            setNoticesState(prev => [n, ...prev]);
-          }
-        }
-      ).subscribe();
-    return () => _supabase.removeChannel(channel);
-  }, [screen, loggedMember?.id]); // eslint-disable-line
 
   // 마지막으로 본 booking ID 추적 — refresh 시 새 예약 감지
   const lastSeenBookingIdRef = useRef(0);
@@ -462,32 +441,48 @@ export default function App(){
   const prevBookingStatusRef = useRef({}); // { [id]: status }
 
   // 수동 새로고침 — 관리자가 🔄 버튼 클릭 시 DB에서 최신 데이터 즉시 재로드
-  // handleRefreshRef에 할당하여 브로드캐스트 수신/30초 폴링 시에도 사용
-  const handleRefresh = useCallback(async () => {
-    if (savingRef.current) return; // 저장 진행 중이면 덮어쓰기 건너뜀
-    const refreshVersion = bookingSaveVersion.current;
-    try {
-      const all = await dbLoadAll();
-      if(all.bookings.length){
-        const processed = all.bookings.map(b=>{
-          if(b.status==="attended" && b.date<TODAY_STR && b.confirmedAttend==null)
-            return {...b, confirmedAttend:true};
-          return b;
-        });
-
-        // DB 로드 완료 후 다시 한 번 확인 — 로드 중 저장이 시작됐으면 덮어쓰기 건너뜀
-        if(!savingRef.current && refreshVersion === bookingSaveVersion.current) setBookingsState(processed);
+  // 예약 브로드캐스트/수동 갱신은 같은 진행 중 요청을 공유한다.
+  const handleRefresh = useCallback(function refreshData({background=false} = {}) {
+    if (refreshInFlightRef.current) {
+      // 회원·매출을 생략한 조회 중 수동 갱신을 누르면 완료 후 전체 데이터를 한 번 더 읽는다.
+      if(!background && !refreshIncludesFullRef.current) {
+        return refreshInFlightRef.current.then(() => refreshData());
       }
-      if(all.members.length && !savingRef.current && refreshVersion === bookingSaveVersion.current) setMembersState(all.members);
-      if(all.specialSchedules.length) setSpecialSchedulesState(all.specialSchedules);
-      if(all.closures.length)         setClosuresState(all.closures);
-      if(all.sales && !savingRef.current && refreshVersion === bookingSaveVersion.current) setSalesState(all.sales);
-      setOnedayReady(all.onedayReady);
-      if(all.notices.length)          setNoticesState(all.notices);
-      // 미읽음 배지 — DB count로 SET (더블카운트 없이 항상 정확한 값 유지)
-      const unread = await dbCountNotifLogSince(adminNotifReadAtRef.current);
-      setAdminNotifUnread(unread);
-    } catch(e){ console.warn("수동 새로고침 실패:", e); }
+      return refreshInFlightRef.current;
+    }
+    if (!loadedRef.current || savingRef.current) return Promise.resolve(); // 초기 로드/저장 중 조회 방지
+    const includeFull = !background; // 예약 알림은 예약만 조회, 명시적 새로고침은 전체 조회
+    refreshIncludesFullRef.current = includeFull;
+    const refresh = async () => {
+      const refreshVersion = bookingSaveVersion.current;
+      try {
+        const all = includeFull ? await dbLoadAll() : {bookings: await dbLoadBookings()};
+        if(all.bookings.length){
+          const processed = all.bookings.map(b=>{
+            if(b.status==="attended" && b.date<TODAY_STR && b.confirmedAttend==null)
+              return {...b, confirmedAttend:true};
+            return b;
+          });
+
+          // DB 로드 완료 후 다시 한 번 확인 — 로드 중 저장이 시작됐으면 덮어쓰기 건너뜀
+          if(!savingRef.current && refreshVersion === bookingSaveVersion.current) setBookingsState(processed);
+        }
+        if(all.members?.length && !savingRef.current && refreshVersion === bookingSaveVersion.current) setMembersState(all.members);
+        if(all.specialSchedules?.length) setSpecialSchedulesState(all.specialSchedules);
+        if(all.closures?.length)         setClosuresState(all.closures);
+        if(all.sales && !savingRef.current && refreshVersion === bookingSaveVersion.current) setSalesState(all.sales);
+        if(includeFull) {
+          setOnedayReady(all.onedayReady);
+        }
+        if(all.notices?.length)          setNoticesState(all.notices);
+        // 미읽음 배지 — DB count로 SET (더블카운트 없이 항상 정확한 값 유지)
+        const unread = await dbCountNotifLogSince(adminNotifReadAtRef.current);
+        setAdminNotifUnread(unread);
+      } catch(e){ console.warn("수동 새로고침 실패:", e); }
+    };
+    const pending = refresh().finally(() => { refreshInFlightRef.current = null; });
+    refreshInFlightRef.current = pending;
+    return pending;
   }, []); // eslint-disable-line
   handleRefreshRef.current = handleRefresh; // 항상 최신 함수 참조 유지
 
@@ -533,14 +528,6 @@ export default function App(){
     salesQueue.current = result;
     return result;
   }, [setSalesState]);
-
-  // 관리자 화면에서 30초마다 자동 새로고침 — Broadcast 미수신 시 데이터 최신화 보장
-  // (Supabase Disk IO 예산 초과 경고로 10초→30초 완화, 2026-09-04)
-  useEffect(()=>{
-    if(screen!=="admin") return;
-    const t=setInterval(()=>{ handleRefreshRef.current?.().catch(()=>{}); }, 30000); // 30초마다 폴링
-    return()=>clearInterval(t);
-  },[screen]);
 
   // KST 자정에 페이지 자동 리로드 — TODAY_STR·TODAY 상수가 모듈 로드 시 한 번만 계산되므로
   // 앱을 열어둔 채 자정이 지나면 날짜가 틀려지는 버그 방지

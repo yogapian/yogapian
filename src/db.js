@@ -224,6 +224,15 @@ export function fromSnakeClosure(r) {
 
 // ---------- DB 직접 조작 함수들 ----------
 
+// 예약 알림 수신 후에는 예약만 조회한다. 기존 정렬과 범위를 유지한다.
+export async function dbLoadBookings() {
+  const {data, error} = await _supabase.from("bookings").select("*")
+    .order("date", {ascending:false}).order("id", {ascending:false}).limit(10000);
+  if(error) throw error;
+  return (data || []).map(fromSnakeBooking);
+}
+
+// 초기 로드와 명시적 새로고침은 전체 데이터를 조회한다.
 export async function dbLoadAll() {
   // ⚠️ Supabase JS의 기본 row limit = 1000. 초과 시 최신 데이터가 잘림 → limit 명시 필수
   const [mRes, bRes, nRes, sRes, cRes, slRes] = await Promise.all([
