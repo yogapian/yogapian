@@ -25,6 +25,15 @@ async function main() {
   const [site,database,details]=await Promise.all([probe(APP_ORIGIN,'site'),probe(`${APP_ORIGIN}/api/health`,'database'),diagnostic()]);
   const sample={at:new Date(started).toISOString(),site,database,...details,runUrl:`https://github.com/yogapian/yogapian/actions/runs/${process.env.GITHUB_RUN_ID}`};
   appendSample(history,sample);
+  // Only collection availability goes to public Actions logs, never measurements or log contents.
+  console.log('Diagnostic collection:', JSON.stringify({
+    endpoint:details.diagnosticsError||'ok',
+    project:details.diagnostics?.projectError||null,
+    services:details.diagnostics?.serviceError||null,
+    metrics:details.diagnostics?.metricsError||null,
+    logs:details.diagnostics?.logsError||null,
+    metricsAvailable:Object.values(details.diagnostics?.metrics||{}).some(v=>v!==null),
+  }));
   const manual=process.env.MANUAL_RESTART_AT?.trim();
   if(manual) {
     const time=Date.parse(manual);
