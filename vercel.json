@@ -1,7 +1,24 @@
 {
   "rewrites": [
-    { "source": "/api/health", "destination": "/api/health" },
-    { "source": "/api/recovery", "destination": "/api/recovery" },
-    { "source": "/(.*)", "destination": "/" }
+    {
+      "source": "/api/monitor",
+      "destination": "/api/monitor"
+    },
+    {
+      "source": "/api/diagnostics",
+      "destination": "/api/diagnostics"
+    },
+    {
+      "source": "/api/health",
+      "destination": "/api/health"
+    },
+    {
+      "source": "/api/recovery",
+      "destination": "/api/recovery"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/"
+    }
   ]
 }

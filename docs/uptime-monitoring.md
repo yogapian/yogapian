@@ -1,5 +1,7 @@
 # 장애 이메일 모니터링
 
+> 현재 구현은 자동 재부팅을 중단하고 기록 수집만 수행합니다. 최신 설정과 보존 정책은 [서버 상태 페이지](server-monitoring.md)를 참고하세요. 아래 과거 배포 기록은 당시 상태입니다.
+
 - 수신 주소: 사용자가 UptimeRobot에서 확인한 이메일 연락처.
 - 웹사이트 모니터: https://yogapian.vercel.app
 - DB 모니터: https://yogapian.vercel.app/api/health

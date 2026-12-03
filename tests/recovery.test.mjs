@@ -48,33 +48,19 @@ test('cooldown blocks repeat incident, recent, invalid and future journals',()=>
     assert.equal(canAttempt(state,now),false);
   }
 });
-test('handler checks auth, kill switch, proof and fresh health before a single restart',async t=>{
-  const oldEnv={...process.env}; const oldFetch=globalThis.fetch;
+test('monitor-only handler rejects every restart, including valid old proofs', async t => {
+  const oldEnv={...process.env},oldFetch=globalThis.fetch;
   t.after(()=>{process.env=oldEnv;globalThis.fetch=oldFetch;});
   Object.assign(process.env,{RECOVERY_SECRET:secret,SUPABASE_MANAGEMENT_TOKEN:'fake',RECOVERY_ENABLED:'true',VERCEL_ENV:'production'});
   let calls=0;
-  let changed=false, ambiguous=false;
-  globalThis.fetch=async(url,options)=>{
-    if(url.endsWith('/restart')){calls++; if(ambiguous) throw Error('timeout');return response({});}
-    return fakeFetch(changed?{db:'ACTIVE_HEALTHY'}:{})(url,options);
-  };
+  globalThis.fetch=async()=>{calls++;throw Error('must not call restart');};
   async function call(body,authorization=`Bearer ${secret}`){
     let code,data;
     await handler({method:'POST',headers:{authorization},body},{setHeader(){},status(s){code=s;return this;},json(x){data=x;}});
     return {code,...data};
   }
-  assert.equal((await call({operation:'observe'},'wrong')).code,401);
-  assert.equal((await call({operation:'restart'})).status,'insufficient_evidence');
-  const proof=proofAt(Date.now());
-  process.env.RECOVERY_ENABLED='false';
-  assert.equal((await call({operation:'restart',proof})).status,'disabled');
-  process.env.RECOVERY_ENABLED='true';changed=true;
-  assert.equal((await call({operation:'restart',proof})).status,'conditions_changed');
+  assert.equal((await call({operation:'restart'},'wrong')).code,401);
+  assert.equal((await call({operation:'restart'})).status,'manual_restart_only');
+  assert.equal((await call({operation:'restart',proof:proofAt(Date.now())})).status,'manual_restart_only');
   assert.equal(calls,0);
-  changed=false;
-  assert.equal((await call({operation:'restart',proof})).status,'restart_requested');
-  assert.equal(calls,1);
-  ambiguous=true;
-  assert.equal((await call({operation:'restart',proof})).status,'restart_result_unknown');
-  assert.equal(calls,2); // One additional attempt, never an internal retry.
 });
