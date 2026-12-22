@@ -91,7 +91,12 @@ export default function AttendanceBoard({sales,onedayReady,members,bookings,setB
     if(date<LEGACY_END) return TIME_SLOTS.filter(s=>SCHEDULE[dow]?.includes(s.key));
     return [];
   };
-  const slots=getSlots();
+  // 저장 순서와 무관하게 실제 표시 시간(날짜별 변경 시간 포함)순으로 카드 정렬.
+  const slots=getSlots().sort((a,b)=>{
+    const [ah,am]=a.time.split(":").map(Number);
+    const [bh,bm]=b.time.split(":").map(Number);
+    return (ah*60+am)-(bh*60+bm);
+  });
   // dayActive: 오늘 날짜의 취소되지 않은 booking 목록 (슬롯 카드에서 필터해서 사용)
   const dayActive=bookings.filter(b=>b.date===date&&b.status!=="cancelled");
 
