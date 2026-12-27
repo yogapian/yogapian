@@ -416,7 +416,10 @@ export default function AttendanceBoard({sales,onedayReady,members,bookings,setB
                     // 결제 대기는 기존 카드 표시 유지. 만료·소진은 예약/대기에만 표시 (일반 출석 완료는 잔여0)
                     const memDl=mem?calcDL(mem,closures):null;
                     const isPendingReservation=rec.status==="reserved"||isWaiting;
-                    const showRenewal=!!mem&&(mem.paymentPending||(isPendingReservation&&((memDl!==null&&memDl<0)||remCount===0||rec.renewalPending)));
+                    // 보너스로 유효해진 예약은 임시 예약 기록을 유지하고 기존 잔여 경고 기준을 적용한다.
+                    const bonusCovered=rec.status==="reserved"&&rec.renewalPending&&mem?.bonusDays>0&&
+                      date>effEnd({...mem,bonusDays:0},closures)&&date<=effEnd(mem,closures);
+                    const showRenewal=!!mem&&(mem.paymentPending||(isPendingReservation&&(memDl<0||remCount===0||(rec.renewalPending&&!bonusCovered))));
                     const showRemWarn=!isOneday&&!isWaiting&&!showRenewal&&remCount!==null&&remCount<=2;
                     const remColor=showRemWarn?(remCount<=1?"#a83030":"#9a5a10"):undefined;
                     const cardColor=mem?.cardColor||"";
